@@ -1,9 +1,0 @@
-{
-  "name": "agentgjeng",
-  "version": "0.1.0",
-  "description": "Et lag av agenter som planlegger, bygger, tester i ekte nettleser eller app, gransker koden og foreslår forbedringer, og som ikke får kalle noe ferdig uten bevis.",
-  "author": {
-    "name": "Aflekt"
-  },
-  "keywords": ["verifisering", "qa", "e2e", "playwright", "kodegranskning", "subagenter"]
-}
