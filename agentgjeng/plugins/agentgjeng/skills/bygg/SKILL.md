@@ -35,7 +35,7 @@ Et godt kriterium er observerbar oppførsel med en konkret sjekk: «Etter Lagre 
 
 `agentgjeng-status sett bygger`
 
-- **Full, med UI:** start `testeren` med oppdraget «skriv e2e-testene for kriteriene nå, før koden finnes, og kjør dem så de feiler». Det gjør du mens du selv begynner å bygge. Testene er da skrevet av noen andre enn deg, mot kontrakten. Du får ikke endre dem for å få grønt. Mener du en test er feil, skriv det i rapporten og la testeren avgjøre i verifiseringen.
+- **Full, med UI:** start `testeren` **i forgrunnen** (`run_in_background: false`) med oppdraget «skriv e2e-testene for kriteriene nå, før koden finnes, og kjør dem så de feiler». Vent til den er ferdig før du bygger. Agenter i bakgrunnen kan ikke be om tillatelse til å kjøre kommandoer, så testeren må gå i forgrunnen. Testene er da skrevet av noen andre enn deg, mot kontrakten. Du får ikke endre dem for å få grønt. Mener du en test er feil, skriv det i rapporten og la testeren avgjøre i verifiseringen.
 - Skriv enhetstester for logikk først, og se dem feile, når prosjektet har et testoppsett.
 - Følg mønstrene i kodebasen. Koble alt helt fram: ekte API-kall og lagring, ikke mock eller hardkodede data. Ha med feil-, laste- og tom-tilstand. Ingen TODO-stubber.
 
@@ -47,7 +47,7 @@ Kjør prosjektets kommandoer for test, typesjekk, lint og bygg (fra verify-skill
 
 `agentgjeng-status sett verifiserer`
 
-Start disse **samtidig, i én melding**, i forgrunnen hvis du kan:
+Start disse **samtidig, i én melding**, i forgrunnen (`run_in_background: false`):
 
 - `testeren` (subagent_type `agentgjeng:testeren`): gi den kjøringsmappa og hvordan appen startes. Den kjører appen og e2e-testene, kjører `agentgjeng-ui-sjekk`, prøver å knekke funksjonen og setter status med bevis på hvert kriterium. **Hopp over** bare når endringen verken berører UI eller oppførsel som kan kjøres. Da kjører du selv testene og setter kriteriene med kommando og utdrag som bevis.
 - `kodegransker` (subagent_type `agentgjeng:kodegransker`): gi den kjøringsmappa. Den leser diffen mot base og kontrakten.

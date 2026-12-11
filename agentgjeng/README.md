@@ -57,6 +57,20 @@ Installer i user scope, så gjelder den i alle repoer.
 
 Krav: `python3` (finnes på Mac med Xcode-verktøyene), og `node` med Playwright for UI-sjekk (`npm i -D @playwright/test && npx playwright install chromium` i webprosjekter). `axe-core` i prosjektet gir en bedre tilgjengelighetssjekk.
 
+## Tillatelser
+
+Testeren må kunne starte appen og kjøre tester. Uten tillatelse til det kan gjengen bare lese koden. Da setter den kriteriene som «ikke verifisert» og ber om tilgang, i stedet for å late som. Det så vi i prøvekjøringen.
+
+- **Lokalt:** legg verktøyene til som tillatte i `~/.claude/settings.json`, sammen med test- og startkommandoene du bruker:
+  ```json
+  { "permissions": { "allow": [
+      "Bash(agentgjeng-status:*)", "Bash(agentgjeng-testvakt:*)",
+      "Bash(agentgjeng-kommandoer:*)", "Bash(agentgjeng-ui-sjekk:*)",
+      "Bash(npm test:*)", "Bash(npm run:*)", "Bash(npx playwright:*)"
+  ] } }
+  ```
+- **I skyøkter:** allow-regler fra repoet lastes ikke der. Bruk auto-modus, som godkjenner trygge kommandoer selv.
+
 ## Bruke
 
 ```
