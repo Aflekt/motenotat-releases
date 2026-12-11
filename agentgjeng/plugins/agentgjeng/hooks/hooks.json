@@ -1,0 +1,16 @@
+{
+  "description": "Agentgjeng stoppvakt: Claude kan ikke avslutte en agentgjeng-kjøring uten bevis for hvert akseptkriterium.",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/stoppvakt.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

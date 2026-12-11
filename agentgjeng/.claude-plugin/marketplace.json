@@ -1,0 +1,16 @@
+{
+  "name": "agentgjeng",
+  "description": "Aflekts egne Claude Code-plugins.",
+  "owner": {
+    "name": "Aflekt"
+  },
+  "plugins": [
+    {
+      "name": "agentgjeng",
+      "source": "./plugins/agentgjeng",
+      "description": "Et lag av agenter som planlegger, bygger, tester i ekte nettleser eller app, gransker koden og foreslår forbedringer, og som ikke får kalle noe ferdig uten bevis.",
+      "version": "0.1.0",
+      "category": "development"
+    }
+  ]
+}

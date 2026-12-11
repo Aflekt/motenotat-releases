@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+/*
+ agentgjeng-ui-sjekk: rask røyktest av en nettside i ekte nettleser, på PC- og mobilbredde.
+
+   agentgjeng-ui-sjekk <url> [flere url-er] [--ut <mappe>] [--bare-desktop]
+                       [--ignorer <regex>] [--vent <ms>]
+
+ For hver side og bredde:
+   - JavaScript-feil og console.error
+   - nettverkskall som feiler eller svarer 4xx/5xx
+   - bilder som ikke lastet
+   - synlig tekst som tyder på uferdig arbeid (undefined, NaN, [object Object], Lorem ipsum, TODO)
+   - innhold som fortsatt laster (spinner/skeleton/aria-busy)
+   - vannrett scrolling på mobil
+   - knapper og lenker uten tilgjengelig navn
+   - axe-core (alvorlige brudd), hvis axe-core er installert i prosjektet
+ Tar helsidebilde av hver, og skriver ui-sjekk.json.
+
+ Avslutter med 1 hvis det finnes feil (JS-feil, feilede kall, ødelagte bilder).
+ Advarsler feiler ikke, men skal vurderes. Dette erstatter ikke e2e-tester av
+ selve funksjonen: det fanger det som er galt på siden uansett hva den gjør.
+*/
+
+const fs = require('fs');
+const path = require('path');
+const { createRequire } = require('module');
+
+function last(navn) {
+  const forsok = [
+    () => require(navn),
+    () => createRequire(path.join(process.cwd(), 'package.json'))(navn),
+  ];
+  for (const f of forsok) {
+    try { return f(); } catch (_) { /* prøv neste */ }
+  }
+  return null;
+}
+
+function argumenter(argv) {
+  const a = { urler: [], ut: null, bareDesktop: false, ignorer: null, vent: 800 };
+  for (let i = 0; i < argv.length; i++) {
+    const x = argv[i];
+    if (x === '--ut') a.ut = argv[++i];
+    else if (x === '--bare-desktop') a.bareDesktop = true;
+    else if (x === '--ignorer') a.ignorer = new RegExp(argv[++i]);
+    else if (x === '--vent') a.vent = parseInt(argv[++i], 10) || 0;
+    else if (x === '-h' || x === '--help') a.hjelp = true;
+    else a.urler.push(x);
+  }
+  return a;
+}
+
+const BREDDER = [
+  { navn: 'desktop', viewport: { width: 1280, height: 800 } },
+  { navn: 'mobil', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
+];
+
+function filnavn(url, bredde) {
+  const u = new URL(url);
+  const s = (u.pathname + u.search).replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'forside';
+  return `${s.slice(0, 60)}-${bredde}.png`;
+}
+
+async function sjekkSide(browser, url, bredde, a, axeKilde) {
+  const kontekst = await browser.newContext({
+    viewport: bredde.viewport, isMobile: !!bredde.isMobile, hasTouch: !!bredde.hasTouch,
+    deviceScaleFactor: bredde.deviceScaleFactor || 1,
+  });
+  const side = await kontekst.newPage();
+  const r = { url, bredde: bredde.navn, feil: [], advarsler: [], skjermbilde: null };
+  const ignorert = (t) => a.ignorer && a.ignorer.test(t);
+
+  side.on('console', (m) => {
+    // 404/500 på ressurser fanges av response-lytteren; ikke tell dem dobbelt.
+    if (m.type() === 'error' && /^Failed to load resource/.test(m.text())) return;
+    if (m.type() === 'error' && !ignorert(m.text())) r.feil.push(`console.error: ${m.text().slice(0, 300)}`);
+    if (m.type() === 'warning' && /deprecat|hydrat|key prop|act\(/i.test(m.text()) && !ignorert(m.text()))
+      r.advarsler.push(`console.warn: ${m.text().slice(0, 200)}`);
+  });
+  side.on('pageerror', (e) => { if (!ignorert(String(e))) r.feil.push(`JavaScript-feil: ${String(e).slice(0, 300)}`); });
+  side.on('requestfailed', (q) => {
+    const t = `${q.method()} ${q.url()} feilet: ${q.failure() ? q.failure().errorText : ''}`;
+    if (!ignorert(t) && !/favicon/.test(q.url()) && !/ERR_ABORTED/.test(t)) r.feil.push(t);
+  });
+  side.on('response', (s) => {
+    if (s.status() >= 400 && !/favicon/.test(s.url())) {
+      const t = `${s.request().method()} ${s.url()} svarte ${s.status()}`;
+      if (!ignorert(t)) r.feil.push(t);
+    }
+  });
+
+  try {
+    const svar = await side.goto(url, { waitUntil: 'load', timeout: 30000 });
+    if (svar && svar.status() >= 400) r.feil.push(`Siden selv svarte ${svar.status()}`);
+  } catch (e) {
+    r.feil.push(`Kunne ikke åpne siden: ${String(e.message || e).split('\n')[0]}`);
+    await kontekst.close();
+    return r;
+  }
+  await side.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+  if (a.vent) await side.waitForTimeout(a.vent);
+
+  const dom = await side.evaluate(() => {
+    const synlig = (el) => {
+      const s = getComputedStyle(el); const b = el.getBoundingClientRect();
+      return s.visibility !== 'hidden' && s.display !== 'none' && b.width > 0 && b.height > 0;
+    };
+    const tekst = document.body ? document.body.innerText : '';
+    const mistenkelig = [];
+    const monstre = [
+      [/\bundefined\b/, 'undefined'], [/\bNaN\b/, 'NaN'], [/\[object Object\]/, '[object Object]'],
+      [/lorem ipsum/i, 'Lorem ipsum'], [/\bTODO\b|\bFIXME\b/, 'TODO/FIXME'], [/\{\{\s*[\w.]+\s*\}\}/, 'umalt mal {{ }}'],
+    ];
+    for (const [m, navn] of monstre) {
+      const treff = tekst.match(m);
+      if (treff) {
+        const i = treff.index; mistenkelig.push(`${navn}: «${tekst.slice(Math.max(0, i - 40), i + 40).replace(/\s+/g, ' ')}»`);
+      }
+    }
+    const bilder = [...document.images].filter((i) => i.complete && i.naturalWidth === 0 && synlig(i))
+      .map((i) => i.currentSrc || i.src).slice(0, 10);
+    const laster = [...document.querySelectorAll('[aria-busy="true"], [class*="spinner" i], [class*="skeleton" i], [class*="loading" i]')]
+      .filter(synlig).length;
+    const utenNavn = [...document.querySelectorAll('button, a[href], [role="button"]')].filter((el) => synlig(el)
+      && !(el.innerText || '').trim() && !el.getAttribute('aria-label') && !el.getAttribute('title')
+      && !el.getAttribute('aria-labelledby') && !el.querySelector('img[alt]:not([alt=""]), svg title'))
+      .map((el) => el.outerHTML.slice(0, 120)).slice(0, 5);
+    const overflyt = document.documentElement.scrollWidth - window.innerWidth;
+    const viewportMeta = !!document.querySelector('meta[name="viewport"]');
+    return { viewportMeta, mistenkelig, bilder, laster, utenNavn, overflyt, tittel: document.title, tekstlengde: tekst.trim().length };
+  });
+
+  for (const b of dom.bilder) r.feil.push(`Bilde lastet ikke: ${b}`);
+  for (const m of dom.mistenkelig) r.advarsler.push(`Mistenkelig tekst, ${m}`);
+  if (dom.laster) r.advarsler.push(`${dom.laster} element(er) ser fortsatt ut til å laste (spinner/skeleton/aria-busy). Sjekk at skjermbildet viser ferdig innhold.`);
+  if (dom.tekstlengde < 20) r.advarsler.push('Siden har nesten ingen synlig tekst. Er den tom eller ikke ferdig lastet?');
+  if (bredde.isMobile && !dom.viewportMeta) r.advarsler.push('Mangler <meta name="viewport">: siden vises forminsket på mobil.');
+  if (bredde.isMobile && dom.overflyt > 1) r.advarsler.push(`Vannrett scrolling på mobil: innholdet er ${dom.overflyt}px for bredt.`);
+  for (const u of dom.utenNavn) r.advarsler.push(`Knapp/lenke uten tilgjengelig navn: ${u}`);
+
+  if (axeKilde) {
+    try {
+      await side.addScriptTag({ content: axeKilde });
+      const brudd = await side.evaluate(async () => {
+        const res = await window.axe.run(document, { resultTypes: ['violations'] });
+        return res.violations.filter((v) => ['critical', 'serious'].includes(v.impact))
+          .map((v) => `${v.impact}: ${v.id} (${v.nodes.length} steder) – ${v.help}`);
+      });
+      for (const b of brudd) r.advarsler.push(`Tilgjengelighet ${b}`);
+    } catch (e) {
+      r.advarsler.push(`axe-core kunne ikke kjøres: ${String(e.message || e).split('\n')[0]}`);
+    }
+  }
+
+  const fil = path.join(a.ut, filnavn(url, bredde.navn));
+  await side.screenshot({ path: fil, fullPage: true }).catch((e) => r.advarsler.push(`Skjermbilde feilet: ${e.message}`));
+  r.skjermbilde = fs.existsSync(fil) ? fil : null;
+  r.tittel = dom.tittel;
+  await kontekst.close();
+  return r;
+}
+
+(async () => {
+  const a = argumenter(process.argv.slice(2));
+  if (a.hjelp || a.urler.length === 0) {
+    console.log(fs.readFileSync(__filename, 'utf8').split('*/')[0].replace('#!/usr/bin/env node\n/*', '').trim());
+    process.exit(a.hjelp ? 0 : 2);
+  }
+  const pw = last('playwright') || last('@playwright/test') || last('playwright-core');
+  if (!pw) {
+    console.error('Fant ikke Playwright. Installer i prosjektet: npm i -D @playwright/test && npx playwright install chromium');
+    process.exit(2);
+  }
+  let axeKilde = null;
+  const axe = last('axe-core');
+  if (axe && axe.source) axeKilde = axe.source;
+
+  a.ut = path.resolve(a.ut || path.join(process.cwd(), 'agentgjeng-ui-sjekk'));
+  fs.mkdirSync(a.ut, { recursive: true });
+
+  let browser;
+  try {
+    browser = await pw.chromium.launch();
+  } catch (e) {
+    console.error(`Kunne ikke starte Chromium: ${String(e.message || e).split('\n')[0]}`);
+    console.error('Prøv: npx playwright install chromium');
+    process.exit(2);
+  }
+  const bredder = a.bareDesktop ? BREDDER.slice(0, 1) : BREDDER;
+  const resultater = [];
+  for (const url of a.urler) for (const b of bredder) resultater.push(await sjekkSide(browser, url, b, a, axeKilde));
+  await browser.close();
+
+  fs.writeFileSync(path.join(a.ut, 'ui-sjekk.json'), JSON.stringify(resultater, null, 2));
+  let feil = 0;
+  for (const r of resultater) {
+    const merke = r.feil.length ? 'FEIL' : r.advarsler.length ? 'ADVARSEL' : 'OK';
+    console.log(`\n[${merke}] ${r.url} (${r.bredde})${r.tittel ? ` – «${r.tittel}»` : ''}`);
+    for (const f of [...new Set(r.feil)]) console.log(`  feil: ${f}`);
+    for (const w of [...new Set(r.advarsler)]) console.log(`  advarsel: ${w}`);
+    if (r.skjermbilde) console.log(`  skjermbilde: ${r.skjermbilde}`);
+    feil += r.feil.length;
+  }
+  console.log(`\n${feil ? `${feil} feil funnet.` : 'Ingen feil.'} Se på skjermbildene: viser de ferdig innhold, ikke en spinner eller feilmelding?`);
+  if (!axeKilde) console.log('(axe-core ikke funnet i prosjektet, så tilgjengelighet ble bare sjekket enkelt.)');
+  process.exit(feil ? 1 : 0);
+})();
